@@ -107,7 +107,23 @@ jobs:
         if: steps.release.outputs.build == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/muse-release/muse.ktvsp" --verify-tag --draft --generate-notes
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/muse-release/muse.ktvsp" --verify-tag --draft --generate-notes
+          for attempt in {1..10}; do
+            draft_count=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq --arg tag "$GITHUB_REF_NAME" '[.[][] | select(.tag_name == $tag and .draft and (.prerelease | not))] | length')
+            if [[ "$draft_count" == 1 ]]; then
+              exit 0
+            fi
+            if [[ "$draft_count" != 0 ]]; then
+              echo "Multiple release drafts found for $GITHUB_REF_NAME." >&2
+              exit 1
+            fi
+            if (( attempt < 10 )); then
+              sleep 3
+            fi
+          done
+          echo "Release draft for $GITHUB_REF_NAME did not appear in the Releases API. Re-run this job after the draft is visible." >&2
+          exit 1
       - name: Verify the signed draft and publish
         env:
           GH_TOKEN: ${{ github.token }}

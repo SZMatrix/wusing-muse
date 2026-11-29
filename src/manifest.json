@@ -10,17 +10,19 @@
   "detailMenu": {
     "version": 1,
     "packageUpdateIn": "advanced",
+    "initialCatalogAction": "update-catalog",
     "items": [
       {
         "id": "advanced",
-        "title": "更多设置",
+        "title": "高级配置",
         "description": "服务授权、曲库导入与备用媒体地址",
         "placement": "beforeDiscovery",
-        "kind": "settings"
+        "kind": "settings",
+        "managementOnly": true
       },
       {
         "id": "update-catalog",
-        "title": "更新歌源",
+        "title": "更新曲库",
         "description": "检查 Muse 版本并同步曲目与歌手关系",
         "placement": "afterDiscovery",
         "kind": "action",

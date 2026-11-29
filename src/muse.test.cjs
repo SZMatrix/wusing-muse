@@ -38,7 +38,9 @@ test('empty installation opens settings and sync does not contact an unconfigure
   assert.equal(page.children.find(control => control.key === 'profile').document, 'json');
   assert.equal(page.children.find(control => control.key === 'import').document, 'sqlite');
   assert.ok(!page.children.some(control => control.action === 'sync'));
-  assert.deepEqual(call('menuAction', { action: 'sync' }), { status: 'failed', message: '请先导入曲库会话或授权设备配置' });
+  const menu = manifest.detailMenu;
+  const initialAction = menu.items.find(item => item.id === menu.initialCatalogAction);
+  assert.deepEqual(call('menuAction', { action: initialAction.action }), { status: 'failed', message: '请先导入曲库会话或授权设备配置' });
   assert.throws(() => call('prepare', { trackId: '101' }), /媒体授权/);
 });
 
@@ -715,7 +717,7 @@ test('built-in media keeps every legacy route and key table and retries in order
   assert.deepEqual(requests.map(({ url }) => url.origin), [builtInFixture.media.hosts[6], builtInFixture.media.hosts[6]]);
 });
 
-test('SDK signs the legacy-compatible detail menu and detects a changed payload', () => {
+test('SDK signs the catalog activation and management declarations and detects a changed payload', () => {
   const ephemeral = generateKeyPair();
   const bundled = bundleScript(script, builtInFixture, 'https://publisher.example.invalid/muse/resolve');
   const bytes = createPackage({ 'manifest.json': JSON.stringify(manifest), 'index.js': bundled }, ephemeral.pem);
@@ -724,7 +726,14 @@ test('SDK signs the legacy-compatible detail menu and detects a changed payload'
   assert.equal(verified.manifest.id, 'org.wusing.muse');
   assert.equal(verified.manifest.detailMenu.version, 1);
   assert.equal(verified.manifest.detailMenu.packageUpdateIn, 'advanced');
-  assert.deepEqual(verified.manifest.detailMenu.items[1].value, { binding: 'catalog.songCount', format: 'songCount' });
+  const menu = verified.manifest.detailMenu;
+  const advanced = menu.items.find(item => item.id === menu.packageUpdateIn);
+  assert.equal(advanced.kind, 'settings');
+  assert.equal(advanced.managementOnly, true);
+  const action = menu.items.find(item => item.id === menu.initialCatalogAction);
+  assert.equal(action.kind, 'action');
+  assert.equal(action.action, 'sync');
+  assert.deepEqual(action.value, { binding: 'catalog.songCount', format: 'songCount' });
   assert.equal(verified.entries.size, 2);
   assert.ok(Buffer.from(verified.entries.get('index.js')).equals(Buffer.from(bundled)));
   bytes[bytes.length - 1] ^= 1;
@@ -739,4 +748,12 @@ test('SDK rejects incompatible or ambiguous detail declarations before signing',
   assert.throws(() => sign({ ...manifest, minSdk: 7 }), /detail menu/i);
   assert.throws(() => sign({ ...manifest, detailMenu: { ...manifest.detailMenu, version: 2 } }), /detail menu/i);
   assert.throws(() => sign({ ...manifest, detailMenu: { ...manifest.detailMenu, packageUpdateIn: 'update-catalog' } }), /detail menu/i);
+  for (const initialCatalogAction of ['missing', 'advanced']) {
+    assert.throws(() => sign({ ...manifest, detailMenu: { ...manifest.detailMenu, initialCatalogAction } }), /detail menu/i);
+  }
+  const [settings, action] = manifest.detailMenu.items;
+  for (const items of [[settings, { ...action, value: undefined }], [settings, { ...action, managementOnly: true }],
+    [{ ...settings, managementOnly: 'true' }, action]]) {
+    assert.throws(() => sign({ ...manifest, detailMenu: { ...manifest.detailMenu, items } }), /detail menu/i);
+  }
 });
