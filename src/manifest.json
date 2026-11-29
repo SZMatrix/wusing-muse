@@ -1,0 +1,32 @@
+{
+  "id": "org.wusing.muse",
+  "name": "Muse 插件",
+  "publisher": "WuSing Muse",
+  "minSdk": 8,
+  "maxSdk": 8,
+  "entry": "index.js",
+  "capabilities": ["search", "prepare", "settings", "singers", "charts", "catalogImport", "offlineSaving"],
+  "singerSearchOnly": true,
+  "detailMenu": {
+    "version": 1,
+    "packageUpdateIn": "advanced",
+    "items": [
+      {
+        "id": "advanced",
+        "title": "更多设置",
+        "description": "服务授权、曲库导入与备用媒体地址",
+        "placement": "beforeDiscovery",
+        "kind": "settings"
+      },
+      {
+        "id": "update-catalog",
+        "title": "更新歌源",
+        "description": "检查 Muse 版本并同步曲目与歌手关系",
+        "placement": "afterDiscovery",
+        "kind": "action",
+        "action": "sync",
+        "value": { "binding": "catalog.songCount", "format": "songCount" }
+      }
+    ]
+  }
+}

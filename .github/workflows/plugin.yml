@@ -1,0 +1,112 @@
+name: Test, package and release Muse
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts && npm test
+      - name: Build a fixture without private constants or publisher keys
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(node node_modules/@wusing-ktv/song-source-sdk/release.cjs baseline)
+          export WUSING_LAST_RELEASE_TAG="$base"
+          key="$RUNNER_TEMP/muse-qa.pem"
+          trap 'rm -f -- "$key"' EXIT
+          npx --no-install ktv-song-source keygen "$key"
+          npm run build:fixture -- "$key" "$RUNNER_TEMP/muse-fixture.ktvsp"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && github.ref_type != 'tag'
+        with:
+          name: muse-fixture-${{ github.sha }}
+          path: ${{ runner.temp }}/muse-fixture.ktvsp
+          if-no-files-found: error
+          retention-days: 5
+  publish:
+    needs: check
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && github.event_name != 'pull_request' && !github.event.deleted
+    runs-on: ubuntu-latest
+    environment: plugin-release
+    concurrency: publish-muse
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - name: Check release policy and existing draft
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLUGIN_DISTRIBUTION_APPROVED: ${{ vars.PLUGIN_DISTRIBUTION_APPROVED }}
+          PLUGIN_SIGNING_MODE: ${{ vars.PLUGIN_SIGNING_MODE }}
+        run: |
+          test "$PLUGIN_DISTRIBUTION_APPROVED" = true || { echo 'Set PLUGIN_DISTRIBUTION_APPROVED=true to enable releases.' >&2; exit 1; }
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true || { echo 'Muse can only be released from a private repository.' >&2; exit 1; }
+          case "$PLUGIN_SIGNING_MODE" in
+            ''|local|github) ;;
+            *) echo 'PLUGIN_SIGNING_MODE must be local or github.' >&2; exit 1 ;;
+          esac
+          sdk=./node_modules/@wusing-ktv/song-source-sdk/release.cjs
+          last=$(node "$sdk" baseline)
+          node -e 'require(process.argv[1]).checkNext(process.argv[2], process.argv[3])' "$sdk" "$GITHUB_REF_NAME" "$last"
+          draft=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -r --arg tag "$GITHUB_REF_NAME" 'any(.[][]; .tag_name == $tag and .draft)')
+          if [[ "$PLUGIN_SIGNING_MODE" == github && "$draft" == false ]]; then
+            echo 'build=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build the signed Muse package
+        if: steps.release.outputs.build == 'true'
+        env:
+          PLUGIN_SIGNING_KEY: ${{ secrets.PLUGIN_SIGNING_KEY }}
+          WUSING_MUSE_LEGACY_CONSTANTS: ${{ secrets.WUSING_MUSE_LEGACY_CONSTANTS }}
+          WUSING_MUSE_RESOLVER_URL: ${{ secrets.WUSING_MUSE_RESOLVER_URL }}
+        run: |
+          test -n "$PLUGIN_SIGNING_KEY" && test -n "$WUSING_MUSE_LEGACY_CONSTANTS" && test -n "$WUSING_MUSE_RESOLVER_URL" || {
+            echo 'Configure PLUGIN_SIGNING_KEY, WUSING_MUSE_LEGACY_CONSTANTS and WUSING_MUSE_RESOLVER_URL.' >&2; exit 1;
+          }
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/muse-publisher.XXXXXX")
+          constants=src/legacy-constants.json
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "$PLUGIN_SIGNING_KEY" > "$key"
+          node -e '
+            const fs = require("node:fs");
+            try {
+              const constants = JSON.parse(process.env.WUSING_MUSE_LEGACY_CONSTANTS);
+              if (!constants || typeof constants !== "object" || Array.isArray(constants)) throw new Error();
+              fs.writeFileSync(process.argv[1], JSON.stringify(constants), { flag: "wx", mode: 0o600 });
+            } catch {
+              console.error("Cannot stage WUSING_MUSE_LEGACY_CONSTANTS: expected a JSON object and an absent destination.");
+              process.exit(1);
+            }
+          ' "$constants"
+          trap 'rm -f -- "$key" "$constants"' EXIT
+          unset PLUGIN_SIGNING_KEY WUSING_MUSE_LEGACY_CONSTANTS
+          npm run build:release -- "$key" "$RUNNER_TEMP/muse-release" "$GITHUB_REF_NAME"
+      - name: Create the private release draft
+        if: steps.release.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true || exit 1
+          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/muse-release/muse.ktvsp" --verify-tag --draft --generate-notes
+      - name: Verify the signed draft and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLUGIN_DISTRIBUTION_APPROVED: ${{ vars.PLUGIN_DISTRIBUTION_APPROVED }}
+        run: node node_modules/@wusing-ktv/song-source-sdk/release.cjs publish
