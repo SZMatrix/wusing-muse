@@ -18,25 +18,18 @@ function primaryAddress(value, allowHttp = false) {
   throw new Error(invalid);
 }
 
-function referencePrimary(source) {
-  const config = /\bvar\s+CONFIG\s*=\s*\{([\s\S]*?)\n\s*\};/.exec(source);
-  const first = config && /^\s*HOSTS\s*:\s*\[\s*(['"])([^'"\\\s]+)\1\s*[,\]]/m.exec(config[1]);
-  if (!first) throw new Error('Missing literal primary in CONFIG.HOSTS');
-  return primaryAddress(first[2], true).replace(/\/+$/, '');
-}
-
-function bundleScript(script, constants, primaryResolver, referenceScript, vocalLayouts = require('./vocal-layouts.json')) {
-  if (primaryResolver != null && referenceScript != null) throw new Error('Choose only one primary media service');
-  const direct = referenceScript == null ? null : referencePrimary(referenceScript);
+function bundleScript(script, constants, primaryResolver, protocolPrimary, vocalLayouts = require('./vocal-layouts.json')) {
+  if (primaryResolver != null && protocolPrimary != null) throw new Error('Choose only one primary media service');
+  const direct = primaryAddress(protocolPrimary, true)?.replace(/\/+$/, '') ?? null;
   return script + '\nlegacyMuse = ' + JSON.stringify(constants) + ';\nprimaryResolver = ' + JSON.stringify(primaryAddress(primaryResolver)) +
     ';\nprotocolPrimary = ' + JSON.stringify(direct) + ';\nconfirmedVocalLayouts = ' + JSON.stringify(vocalLayouts) + ';\n';
 }
 
-function build(privateKey, output, version, primaryResolver, referenceScript, constants, expectedFingerprint) {
+function build(privateKey, output, version, primaryResolver, protocolPrimary, constants, expectedFingerprint) {
   const manifest = { ...require('./manifest.json'), ...version };
   const bundle = createPackage({
     'manifest.json': JSON.stringify(manifest),
-    'index.js': bundleScript(fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8'), constants, primaryResolver, referenceScript),
+    'index.js': bundleScript(fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8'), constants, primaryResolver, protocolPrimary),
   }, privateKey);
   const verified = verifyPackage(bundle, expectedFingerprint);
   fs.mkdirSync(path.dirname(output), { recursive: true });
@@ -45,25 +38,16 @@ function build(privateKey, output, version, primaryResolver, referenceScript, co
 }
 
 function run() {
-  const referencePath = process.env.WUSING_MUSE_REFERENCE_JS;
-  if (process.argv[2] === '--check-reference') {
-    if (!referencePath || process.argv.length !== 3) throw new Error('Set WUSING_MUSE_REFERENCE_JS before checking the reference primary');
-    const primary = referencePrimary(fs.readFileSync(referencePath, 'utf8'));
-    console.log(`Reference primary URL is valid (${new URL(primary).protocol.slice(0, -1).toUpperCase()}). No network request or signing performed.`);
-    return;
-  }
-  const requirePrimary = process.argv[2] === '--require-primary';
-  const fixture = process.argv[2] === '--fixture';
-  const [key, output, tag, ...extra] = process.argv.slice(requirePrimary || fixture ? 3 : 2);
-  if (!key || !output || extra.length || (!requirePrimary && tag !== undefined)) {
+  const formal = process.argv[2] === '--require-primary';
+  const [key, output, tag, ...extra] = process.argv.slice(formal || process.argv[2] === '--fixture' ? 3 : 2);
+  if (!key || !output || extra.length || (!formal && tag !== undefined)) {
     throw new Error('Usage: build <QA.pem> <output.ktvsp> | build:release <publisher.pem> <directory> <vX.Y.Z>');
   }
-  const primaryResolver = fixture ? undefined : process.env.WUSING_MUSE_RESOLVER_URL;
-  if (requirePrimary && !primaryResolver && !referencePath) throw new Error('Set WUSING_MUSE_REFERENCE_JS or WUSING_MUSE_RESOLVER_URL before signing a zero-configuration release');
-  const version = requirePrimary ? releaseVersion(tag) : developmentVersion(path.join(__dirname, '..'));
-  build(fs.readFileSync(key), requirePrimary ? path.join(output, 'muse.ktvsp') : output, version, primaryResolver,
-    !fixture && referencePath ? fs.readFileSync(referencePath, 'utf8') : null,
-    fixture ? null : require('./legacy-constants.json'), requirePrimary ? release.fingerprint : undefined);
+  const protocolPrimary = formal ? release.protocolPrimary : null;
+  if (formal && !protocolPrimary) throw new Error('Missing protocolPrimary in release.json');
+  const version = formal ? releaseVersion(tag) : developmentVersion(path.join(__dirname, '..'));
+  build(fs.readFileSync(key), formal ? path.join(output, 'muse.ktvsp') : output, version, null, protocolPrimary,
+    formal ? require('./legacy-constants.cjs') : null, formal ? release.fingerprint : undefined);
 }
 
 if (require.main === module) {
@@ -71,4 +55,4 @@ if (require.main === module) {
   catch (error) { console.error(error.message); process.exitCode = 1; }
 }
 
-module.exports = { build, bundleScript, referencePrimary };
+module.exports = { build, bundleScript };

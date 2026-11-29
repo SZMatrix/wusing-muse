@@ -1,6 +1,6 @@
 {
   "id": "org.wusing.muse",
-  "fingerprint": "12eabda9d30ee69bdcbc523ec7c93a75d200bd40915f5d6da07dbea50448834f",
-  "privateOnly": true,
+  "fingerprint": "72d63f543a06e53cbe99be7eb051a823fd9aa1d6374ead821da2b008350b990a",
+  "protocolPrimary": "http://zk.ktv1.top:6677",
   "assets": { "muse.ktvsp": null }
 }

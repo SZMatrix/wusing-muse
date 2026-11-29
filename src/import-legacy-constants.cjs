@@ -47,7 +47,7 @@ if (require.main === module) {
   const files = process.argv.slice(2);
   if (files.length !== 3) throw new Error('Usage: npm run import-legacy-constants -- <MuseCatalogSync.kt> <SongUrlResolver.kt> <MuseTsStream.kt>');
   const constants = readLegacyConstants(...files.map(file => fs.readFileSync(file, 'utf8')));
-  fs.writeFileSync(path.join(__dirname, 'legacy-constants.json'), JSON.stringify(constants, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+  fs.writeFileSync(path.join(__dirname, 'legacy-constants.cjs'), "'use strict';\n\nmodule.exports = " + JSON.stringify(constants, null, 2) + ';\n', { flag: 'wx' });
   console.log('Imported legacy catalog and media constants, 7 hosts, and 3 TS key tables. Values omitted.');
 }
 

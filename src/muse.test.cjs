@@ -7,7 +7,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const { createPackage, generateKeyPair, verifyPackage, SDK_VERSION, releaseVersion, developmentVersion } = require('@wusing-ktv/song-source-sdk');
 const { run: releaseJob } = require('@wusing-ktv/song-source-sdk/release.cjs');
-const { bundleScript, referencePrimary } = require('./build.cjs');
+const { bundleScript } = require('./build.cjs');
 const script = fs.readFileSync(require.resolve('./index.js'), 'utf8');
 const manifest = { ...require('./manifest.json'), versionCode: 1, buildCommit: 'local' };
 const fallbackTracks = { original: 0, accompaniment: 1 };
@@ -20,10 +20,10 @@ const builtInFixture = {
   streamKeys: { THUNDERCRYP3: Array.from({ length: 16 }, (_, index) => index.toString(16).repeat(64)) }
 };
 
-function fixture(api = {}, builtIn, primaryResolver, referenceScript, vocalLayouts) {
+function fixture(api = {}, builtIn, primaryResolver, protocolPrimary, vocalLayouts) {
   const values = new Map();
   const context = vm.createContext();
-  vm.runInContext(builtIn ? bundleScript(script, builtIn, primaryResolver, referenceScript, vocalLayouts) : script, context);
+  vm.runInContext(builtIn ? bundleScript(script, builtIn, primaryResolver, protocolPrimary, vocalLayouts) : script, context);
   let session = null;
   const services = { get: key => values.get(key), set: (key, value) => values.set(key, value),
     getSession: () => session, setSession: value => { session = value; },
@@ -54,7 +54,7 @@ test('development builds retain the last published version without reserving a n
   assert.equal(require('./manifest.json').versionCode, undefined);
 });
 
-test('the release job leaves public, unapproved or changed Muse drafts unpublished', () => {
+test('the release job publishes an approved signed Muse draft without requiring a private repository', () => {
   const signer = generateKeyPair();
   const config = { ...require('../release.json'), fingerprint: signer.fingerprint };
   const env = { GITHUB_REPOSITORY: 'test/muse', GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: 'v1.0.0', PLUGIN_DISTRIBUTION_APPROVED: 'true' };
@@ -62,7 +62,6 @@ test('the release job leaves public, unapproved or changed Muse drafts unpublish
     'index.js': 'function search() {}' }, signer.pem);
   const asset = { name: 'muse.ktvsp', state: 'uploaded', size: bytes.length, id: 123 };
   const draft = { id: 1, tag_name: env.GITHUB_REF_NAME, draft: true, prerelease: false };
-  let privateRepo = false;
   let changeDraft = false;
   let published = false;
   let assetLists = 0;
@@ -74,7 +73,6 @@ test('the release job leaves public, unapproved or changed Muse drafts unpublish
     }
     switch (args.at(-1)) {
       case 'repos/test/muse/releases?per_page=100': return JSON.stringify([[draft]]);
-      case 'repos/test/muse': return JSON.stringify({ private: privateRepo });
       case 'repos/test/muse/releases/1': return JSON.stringify(draft);
       case 'repos/test/muse/releases/assets/123': return bytes;
       case 'repos/test/muse/releases/1/assets?per_page=100':
@@ -86,8 +84,7 @@ test('the release job leaves public, unapproved or changed Muse drafts unpublish
   const run = options => releaseJob('publish', options, api, () => config);
   assert.throws(() => run({ ...env, PLUGIN_DISTRIBUTION_APPROVED: 'false' }), /approval/);
   assert.throws(() => run({ ...env, GITHUB_REF_TYPE: 'branch' }), /release tag/);
-  assert.throws(() => run(env), /public repository/);
-  privateRepo = changeDraft = true;
+  changeDraft = true;
   assert.throws(() => run(env), /changed/);
   assert.equal(published, false);
   changeDraft = false;
@@ -394,16 +391,18 @@ test('packaging rejects primary endpoint credentials, insecure schemes and ambig
 
 const directOrigin = 'https://direct.example.invalid';
 const directSource = { ...builtInFixture, media: { ...builtInFixture.media, mac: 'fixture-mac' } };
-const referenceConfig = origin => `var CONFIG = {\n  HOSTS: ['${origin}'],\n};`;
-
-test('reference primary logs in once and resolves two catalog files without a user profile', () => {
+test('direct primary signs in with the bundled versions and resolves two catalog files without a user profile', () => {
   const requests = [];
+  const signed = [];
   const { call, values } = fixture({
     queryCatalog(encoded) {
       const number = JSON.parse(encoded).idEquals === 'song-a' ? '7524955' : '8885585';
       return JSON.stringify({ songs: [{ mediaRef: `dir/${number}.ls.ts` }] });
     },
-    md5: value => crypto.createHash('md5').update(value).digest('hex'),
+    md5(value) {
+      signed.push(value);
+      return crypto.createHash('md5').update(value).digest('hex');
+    },
     request(encoded) {
       const spec = JSON.parse(encoded);
       const url = new URL(spec.url);
@@ -414,11 +413,14 @@ test('reference primary logs in once and resolves two catalog files without a us
         { data: `https://media.example.invalid/${url.searchParams.get('musicno')}.ts` };
       return JSON.stringify({ status: 200, body: '<br />\n<b>Deprecated</b>: fixture\n' + JSON.stringify({ code: 200, ...data }) });
     }
-  }, directSource, null, referenceConfig(directOrigin));
+  }, directSource, null, directOrigin);
   assert.equal(call('prepare', { trackId: 'song-a' }).url, 'https://media.example.invalid/7524955.ts');
   assert.equal(call('prepare', { trackId: 'song-b' }).url, 'https://media.example.invalid/8885585.ts');
   assert.deepEqual(requests.map(url => url.pathname), ['/i.php', '/music/do.php', '/music/do.php']);
   assert.equal(requests[0].searchParams.get('mac'), 'fixture-mac_fixture-serial');
+  assert.equal(requests[0].searchParams.get('ver'), directSource.media.ver);
+  assert.equal(requests[0].searchParams.get('vn'), directSource.media.vn);
+  assert.ok(signed[0].endsWith(`&ver=${directSource.media.ver}&vn=${directSource.media.vn}${directSource.media.appKey}`));
   assert.match(requests[1].search, /&token=fixture==&sign=/);
   assert.equal(values.size, 0);
   assert.match(call('settings', {}).children[0].text, /原协议主服务/);
@@ -431,7 +433,7 @@ test('direct rejection stops at the selected service, drops the token and never 
     const url = new URL(JSON.parse(encoded).url);
     calls.push([url.origin, url.pathname, url.searchParams.get('sn')]);
     return JSON.stringify(url.pathname === '/i.php' ? { status: 200, body: '{"code":200,"token":"fixture"}' } : reply);
-  } }, directSource, null, referenceConfig(directOrigin));
+  } }, directSource, null, directOrigin);
   const prepare = () => call('prepare', { trackId: '42' });
   prepare();
   reply = { status: 200, body: '{"code":403}' };
@@ -461,7 +463,7 @@ test('direct resolver retries only one interrupted request per preparation, at t
       assert.equal(spec.reportTransientErrors, true);
       assert.equal(spec.followRedirects, false);
       return JSON.stringify(replies[calls.length - 1]);
-    } }, directSource, null, referenceConfig(directOrigin));
+    } }, directSource, null, directOrigin);
     const prepare = () => call('prepare', { trackId: '42' });
     if (plays) assert.equal(prepare().url, 'https://media.example.invalid/42.ts');
     else assert.throws(prepare, /网络超时或连接中断/);
@@ -478,7 +480,7 @@ test('direct resolver does not retry HTTP denial, rate limiting or generic host 
       count++;
       if (status === null) throw new Error('host policy error');
       return JSON.stringify({ status });
-    } }, directSource, null, referenceConfig(directOrigin));
+    } }, directSource, null, directOrigin);
     assert.throws(() => call('prepare', { trackId: '42' }), /拒绝|host policy error/);
     assert.equal(count, 1);
   }
@@ -491,22 +493,22 @@ test('Muse advertises the known announcement fingerprint even for a manually map
   assert.deepEqual(media.rejectMedia, { length: 18248220, prefixSha256: '42fbfb24879424908bc2ec4bcd7e88343887d312fe2004e4f1aba39497c52c5b' });
 });
 
-test('reference primary must be an explicit first literal and cannot be combined with a publisher resolver', () => {
-  assert.throws(() => bundleScript(script, directSource, directOrigin, referenceConfig(directOrigin)), /one primary/i);
-  assert.throws(() => bundleScript(script, directSource, null, 'var CONFIG = { HOSTS: findHosts() };'), /HOSTS/);
-  assert.equal(referencePrimary(`var CONFIG = {\n  HOSTS: ['${directOrigin}', 'http://backup.example.invalid'],\n};`), directOrigin);
+test('a protocol primary and a publisher resolver are mutually exclusive', () => {
+  assert.throws(() => bundleScript(script, directSource, directOrigin, directOrigin), /one primary/i);
 });
 
-test('reference primary preserves the base path and rejects unsafe URLs', () => {
+test('direct primary preserves its base path and rejects unsafe URLs', () => {
   const base = 'http://service.example.invalid:6677/ktv';
-  assert.equal(referencePrimary(referenceConfig(base)), base);
+  const context = vm.createContext();
+  vm.runInContext(bundleScript(script, directSource, null, base), context);
+  assert.equal(context.protocolPrimary, base);
   for (const invalid of [base + '?query', base + '#fragment', base + '\\other', base.replace('http:', 'ftp:'),
     base.replace('://', '://user@'), base.replace('://', '://@')]) {
-    assert.throws(() => referencePrimary(referenceConfig(invalid)), /HTTP|HOSTS/);
+    assert.throws(() => bundleScript(script, directSource, null, invalid), /HTTP/);
   }
 });
 
-test('HTTP reference primary outside the legacy host list serves both requests without relaxing media or user authorization', () => {
+test('HTTP direct primary serves both requests without relaxing media or user authorization', () => {
   const endpoint = 'http://direct.example.invalid:6677';
   assert.ok(!directSource.media.hosts.includes(endpoint));
   const calls = [];
@@ -520,7 +522,7 @@ test('HTTP reference primary outside the legacy host list serves both requests w
     assert.equal(spec.followRedirects, false);
     assert.deepEqual(spec.headers, { Accept: '*/*' });
     return JSON.stringify(url.pathname === '/i.php' ? { status: 200, body: '{"code":200,"token":"fixture"}' } : reply);
-  } }, directSource, null, referenceConfig(endpoint));
+  } }, directSource, null, endpoint);
   const prepare = () => call('prepare', { trackId: '42' });
   assert.equal(prepare().url, 'https://media.example.invalid/42.ts');
   reply = { status: 302, body: '' };
@@ -532,13 +534,12 @@ test('HTTP reference primary outside the legacy host list serves both requests w
   assert.deepEqual(calls, ['/i.php', '/music/do.php', '/music/do.php', '/i.php', '/music/do.php']);
 });
 
-test('release CLI refuses to sign a package missing the publisher resolver', () => {
-  const { spawnSync } = require('node:child_process');
-  const run = spawnSync(process.execPath, [require.resolve('./build.cjs'), '--require-primary', 'unused-key', 'unused-output'], {
-    env: { ...process.env, WUSING_MUSE_RESOLVER_URL: '', WUSING_MUSE_REFERENCE_JS: '' }, encoding: 'utf8'
-  });
-  assert.equal(run.status, 1);
-  assert.match(run.stderr, /WUSING_MUSE_REFERENCE_JS or WUSING_MUSE_RESOLVER_URL/);
+test('the configured release primary is packaged as the original protocol address', () => {
+  const { protocolPrimary } = require('../release.json');
+  const context = vm.createContext();
+  vm.runInContext(bundleScript(script, directSource, null, protocolPrimary), context);
+  assert.equal(context.protocolPrimary, new URL(protocolPrimary).href.replace(/\/+$/, ''));
+  assert.equal(context.primaryResolver, null);
 });
 
 test('media uses the imported track ID first, else signs the source filename number in the legacy field order', () => {

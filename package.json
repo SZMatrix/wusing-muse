@@ -7,10 +7,8 @@
     "build": "node src/build.cjs",
     "build:fixture": "node src/build.cjs --fixture",
     "build:release": "node src/build.cjs --require-primary",
-    "check:reference": "node src/build.cjs --check-reference",
     "import-legacy-constants": "node src/import-legacy-constants.cjs",
     "test": "node --test src/muse.test.cjs",
-    "test:reference": "node --test src/maidong-compat.test.cjs",
     "verify": "ktv-song-source verify"
   }
 }

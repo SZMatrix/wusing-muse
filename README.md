@@ -19,7 +19,7 @@
 
 ## 电视端界面与菜单说明
 
-插件安装后**默认处于关闭状态**。进入 **「设置 → 歌源与存储 → 歌源 → Muse 插件」**，可见以下菜单项：
+插件安装后**默认处于关闭状态**。进入 **「设置 → 歌源与存储 → 歌源 → MUSE」**，可见以下菜单项：
 
 | 菜单项 | 说明 |
 | --- | --- |
@@ -41,13 +41,13 @@
 
 ## 安装与使用建议
 
-1. **启用方式**：若使用的吾唱安装包已预装本插件，直接进入「设置 → 歌源与存储 → 歌源 → Muse 插件」开启「启用」即可自动同步并开始使用。
+1. **启用方式**：若使用的吾唱安装包已预装本插件，直接进入「设置 → 歌源与存储 → 歌源 → MUSE」开启「启用」即可自动同步并开始使用。
 2. **直链安装与更新**：在「安装歌源插件」中输入受信任的包直链完成安装（试用自签或开发测试包需先开启「插件开发者模式」）；后续可在「更多设置」底部点击「更新插件」检查同签名新版本。
-3. **分发范围提示**：包含授权服务配置的正式发布包仅在获准范围内分发，不作为匿名公开下载链接提供；如需测试插件交互流程，可使用无私有配置的测试样包。
+3. **下载插件包**：正式包附在 GitHub Release；如需测试插件交互流程，可使用不连接正式媒体服务的测试样包。
 
 ---
 
-## 开发者构建与参考
+## 开发者构建
 
 ### 环境与常用命令
 需要 **Node.js ≥ 18**，在项目根目录运行：
@@ -60,33 +60,34 @@ npm.cmd test
 # 生成 QA 测试签名私钥（仅保存在仓库外）
 npx.cmd --no-install ktv-song-source keygen path\to\qa-key.pem
 
-# 构建测试插件包（输出路径不可已存在）
+# 构建不含正式入口和常量的测试包（输出路径不可已存在）
 npm.cmd run build -- path\to\qa-key.pem dist\org.wusing.muse.ktvsp
 
-# 构建不含私有常量与服务配置的纯样包（用于公开 CI 验证）
+# 同一测试构建的 CI 命令
 npm.cmd run build:fixture -- path\to\qa-key.pem dist\muse-fixture.ktvsp
 
 # 校验插件包签名
 npm.cmd run verify -- dist\org.wusing.muse.ktvsp <公钥SHA256指纹>
 ```
 
-### 正式签名、参考校验与本地更新服务
-- **本地正式签名**：设置主媒体入口环境变量（`WUSING_MUSE_REFERENCE_JS` 或 `WUSING_MUSE_RESOLVER_URL`）后执行正式签名。此方式不需要把私钥上传至 GitHub：
+### 正式签名与本地更新服务
+- **正式包内置值**：主入口固定为 `release.json` 中的 `http://zk.ktv1.top:6677`。登录版本（`media.ver`、`media.vn`）、设备标识、服务请求签名参数和媒体常量固定在 `src/legacy-constants.cjs`，打包时写入包内的 `index.js`。自动构建直接使用本仓库源码，不需要常量 JSON 或环境变量；测试包不读取该模块。
+- **本地正式签名**：使用 MUSE 自己的发布私钥，放在本仓库根目录中已被 Git 忽略的 `plugin-signing-key.pem`，无需把私钥上传至 GitHub：
   ```powershell
-  npm.cmd run build:release -- path\to\publisher.pem dist\release-v1.0.0 v1.0.0
+  npm.cmd run build:release -- .\plugin-signing-key.pem dist\release-v1.0.0 v1.0.0
   ```
-- **本地参考协议核对**：设置 `WUSING_MUSE_REFERENCE_JS` 后可运行 `npm.cmd run check:reference` 与 `npm.cmd run test:reference` 核对主入口格式与请求行为。
 - **本地更新测试服务**：运行 `node src/serve-qa.cjs` 可在本地启动 HTTP 测试服务供电视端测试「更新插件」。
-- **提取旧版常量**（新工作区缺少 `src/legacy-constants.json` 时使用）：通过 `npm.cmd run import-legacy-constants` 从旧源码提取约定常量。
 
 ### GitHub Actions 自动发布
 
-`.github/workflows/plugin.yml` 在推送和 PR 时运行测试与无私有配置的 fixture 打包。正式版只允许发布到获准分发的**私有仓库**。在 GitHub 的 `plugin-release` Environment 中将部署限制为可信的 `v*` 标签，并设置变量 `PLUGIN_DISTRIBUTION_APPROVED=true`。
+`.github/workflows/plugin.yml` 在推送和 PR 时运行测试并打包 fixture。在 GitHub 的 `plugin-release` Environment 中将部署限制为可信的 `v*` 标签。
 
-- **推标签自动签名发布**：确认允许托管签名后，设置 Environment 变量 `PLUGIN_SIGNING_MODE=github`，并配置 Environment Secrets：`PLUGIN_SIGNING_KEY`（与 `release.json` 指纹匹配的 PEM 私钥）、`WUSING_MUSE_LEGACY_CONSTANTS`（本地常量 JSON 内容）、`WUSING_MUSE_RESOLVER_URL`（已核准、无凭据的 HTTPS 主媒体入口）。推送 `v1.0.0` 后，工作流自动签名、创建 Release 草稿、复核签名与版本并发布。使用本地参考协议入口时，选择本地签名方式。
-- **本地签名后自动发布**：不设置 `PLUGIN_SIGNING_MODE`，将签好的 `muse.ktvsp` 上传至同名标签的 Release 草稿。若标签已经推送，上传后重跑工作流，再由工作流校验和发布。已有草稿时，工作流不会覆盖其附件。
+- **测试预发布**：推送 `v1.0.0-test.1` 即可发布 `muse-fixture.ktvsp`，无需配置私钥或 Secrets。工作流使用临时测试签名，不读取真实媒体入口和常量，包不支持真实点播。它是独立的 GitHub Pre-release，不占用 `v1.0.0`，也不会被设为 Latest。
 
-私钥、常量和服务配置不要提交到仓库；更换发布者指纹会阻止已安装的旧签名插件原地升级。首个正式版本为 `v1.0.0`，以后使用递增的 `vMAJOR.MINOR.PATCH` 标签。
+- **GitHub 自动签名发布**：只需给 MUSE 仓库配置 `PLUGIN_SIGNING_KEY`（MUSE 自己的 `plugin-signing-key.pem` 原文，指纹须匹配 `release.json`）。Repository secret 或 `plugin-release` 的 Environment secret 都可以。推送 `v1.0.0` 后，工作流会从本仓库源码打包、签名，创建草稿，核验签名和版本后发布。不需要常量 Secret。
+- **本地签名后自动发布**：不上传私钥，改为设置变量 `PLUGIN_DISTRIBUTION_APPROVED=true`，并将本机签好的 `muse.ktvsp` 上传至同名 Release 草稿。若标签已推送，上传后重跑该标签的工作流。工作流不会覆盖已有草稿的附件。
+
+发布者 PEM 私钥不要提交到仓库。MUSE 的原地更新要求新旧包使用同一发布者签名。首个正式版本为 `v1.0.0`，以后使用递增的 `vMAJOR.MINOR.PATCH` 标签。
 
 ### 目录结构
 
@@ -96,12 +97,12 @@ wusing-muse/
 ├── src/
 │   ├── manifest.json               # 插件清单、能力声明与歌源详情菜单定义
 │   ├── index.js                    # 搜索、榜单、曲库导入、设置与取址逻辑
+│   ├── legacy-constants.cjs        # 正式包内置的服务常量
 │   ├── vocal-layouts.json          # 已确认曲目的原伴唱音轨/声道规则
 │   ├── build.cjs                   # 测试包、fixture 包与正式签名打包脚本
 │   ├── import-legacy-constants.cjs # 常量迁移辅助脚本
 │   ├── serve-qa.cjs                # 本地插件更新调试 HTTP 服务
-│   ├── muse.test.cjs               # 插件单元测试
-│   └── maidong-compat.test.cjs     # 参考协议兼容对比测试
-├── release.json                    # 插件 ID、发布者指纹与私有发布标识
+│   └── muse.test.cjs               # 插件单元测试
+├── release.json                    # 插件 ID、发布者指纹、主入口与发布附件名
 └── package.json                    # 依赖与构建脚本定义
 ```
